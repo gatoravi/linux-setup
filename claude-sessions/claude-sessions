@@ -9,6 +9,8 @@
   claude-sessions forget      delete the snapshot (nothing is restored at the next login)
   claude-sessions ls          running sessions: window, folder, context, prompt-cache time left, status, cost
   claude-sessions pick        the same as a clickable tmux popup menu (bound to prefix + S)
+  claude-sessions dash        the same as a full window that refreshes every 3 s; click a row to jump
+  claude-sessions dash-window [SESSION]   add a "sessions" tmux window running dash (index 0 if free)
 
 How it finds sessions: Claude Code writes ~/.claude/sessions/<pid>.json for each running instance
 (sessionId, cwd). A pane runs claude if one of those pids descends from the pane's shell.
@@ -189,7 +191,8 @@ def cmd_restore():
 def cmd_attach():
     sess = cmd_restore() or (load()["windows"][0]["session"] if load()["windows"] else DEFAULT_SESSION)
     if not tmux_running():
-        os.execvp("tmux", ["tmux", "new-session", "-s", sess])
+        tmux("new-session", "-d", "-s", sess)
+    ensure_dash(sess)
     os.execvp("tmux", ["tmux", "attach-session", "-t", f"={sess}"])
 
 
@@ -277,7 +280,7 @@ def session_rows():
     return rows
 
 
-STATUS_MARK = {"busy": "● busy", "waiting": "◆ WAITING", "idle": "○ idle"}
+STATUS_MARK = {"busy": "● busy", "shell": "● running", "waiting": "◆ WAITING", "idle": "○ idle"}
 
 
 def format_rows(rows):
@@ -322,6 +325,78 @@ def cmd_pick():
     return 0
 
 
+DASH_NAME = "sessions"
+
+
+def cmd_dash():
+    """Full-window session list that refreshes; click a row or press its number to jump there."""
+    import curses
+
+    def jump(r):
+        target = f"={r['session']}:{r['window']}"
+        subprocess.run(["tmux", "switch-client", "-t", target], capture_output=True)
+        subprocess.run(["tmux", "select-window", "-t", target], capture_output=True)
+
+    def ui(scr):
+        curses.curs_set(0)
+        curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION)
+        curses.mouseinterval(0)
+        curses.use_default_colors()
+        for i, c in enumerate((curses.COLOR_YELLOW, curses.COLOR_GREEN, curses.COLOR_CYAN), 1):
+            curses.init_pair(i, c, -1)
+        scr.timeout(3000)  # refresh every 3 s
+        rows, lines, top = [], [], 2
+        while True:
+            me = os.environ.get("TMUX_PANE")
+            rows = [r for r in session_rows()]
+            lines = format_rows(rows)
+            scr.erase()
+            h, w = scr.getmaxyx()
+            scr.addnstr(0, 0, f" Claude sessions  ·  click a row or press its number  ·  r refresh  q quit"
+                              f"  ·  {time.strftime('%H:%M:%S')}", w - 1, curses.A_BOLD)
+            for i, (r, line) in enumerate(zip(rows, lines)):
+                if top + i >= h - 1:
+                    break
+                attr = {"waiting": curses.color_pair(1) | curses.A_BOLD,
+                        "busy": curses.color_pair(2), "shell": curses.color_pair(2)}.get(r["status"], 0)
+                key = "1234567890"[i] if i < 10 else " "
+                scr.addnstr(top + i, 0, f" {key}  {line}", w - 1, attr)
+            if not rows:
+                scr.addnstr(top, 1, "No claude sessions in tmux.", w - 2)
+            scr.refresh()
+            ch = scr.getch()
+            if ch in (ord("q"), 27):
+                return
+            if ch == curses.KEY_MOUSE:
+                try:
+                    _, _, y, _, bstate = curses.getmouse()
+                except curses.error:
+                    continue
+                if bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED | curses.BUTTON1_RELEASED):
+                    i = y - top
+                    if 0 <= i < len(rows):
+                        jump(rows[i])
+            elif ord("1") <= ch <= ord("9") or ch == ord("0"):
+                i = 9 if ch == ord("0") else ch - ord("1")
+                if i < len(rows):
+                    jump(rows[i])
+
+    curses.wrapper(ui)
+    return 0
+
+
+def ensure_dash(sess):
+    """Make sure session `sess` has a `sessions` window (index 0 if free) running the dashboard."""
+    rows = subprocess.run(["tmux", "list-windows", "-t", f"={sess}", "-F", "#{window_index}\t#{window_name}"],
+                          capture_output=True, text=True).stdout.splitlines()
+    if any(r.split("\t")[1] == DASH_NAME for r in rows):
+        return
+    me = os.path.realpath(sys.argv[0])
+    idx = "0" if "0" not in [r.split("\t")[0] for r in rows] else ""
+    subprocess.run(["tmux", "new-window", "-d", "-n", DASH_NAME, "-t", f"={sess}:{idx}",
+                    "bash", "-lc", f"while true; do {me} dash; sleep 1; done"], capture_output=True)
+
+
 def cmd_forget():
     if os.path.exists(SNAPSHOT):
         os.remove(SNAPSHOT)
@@ -332,7 +407,8 @@ def cmd_forget():
 def main():
     cmds = {"save": lambda: cmd_save(quiet="-q" in sys.argv), "list": cmd_list,
             "restore": lambda: (cmd_restore(), 0)[1], "attach": cmd_attach,
-            "autostart": cmd_autostart, "forget": cmd_forget, "ls": cmd_ls, "pick": cmd_pick}
+            "autostart": cmd_autostart, "forget": cmd_forget, "ls": cmd_ls, "pick": cmd_pick, "dash": cmd_dash,
+            "dash-window": lambda: (ensure_dash(sys.argv[2] if len(sys.argv) > 2 else DEFAULT_SESSION), 0)[1]}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(__doc__.split("\n\n")[1])
         return 2

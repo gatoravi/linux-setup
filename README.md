@@ -50,6 +50,9 @@ screenshot-dock --test some.png              # try it by hand
 - **Restore:** at login, `~/.config/autostart/claude-sessions.desktop` opens GNOME Terminal and
   recreates the missing windows, each running `claude --resume <id>` in its folder, then attaches.
   `claude-sessions forget` skips the next restore.
+- **Sessions tab:** tmux window 0, `sessions`, runs `claude-sessions dash`: the table refreshes every
+  3 s, waiting sessions in yellow, and clicking a row (or pressing its number) jumps to that window.
+  The login restore creates it; `claude-sessions dash-window` adds it by hand.
 - **Pick:** `claude-sessions ls` prints the table; `claude-sessions pick` shows it as a tmux menu.
   Click a row, or press its number, to jump there. Bind it in `~/.tmux.conf`:
   ```
