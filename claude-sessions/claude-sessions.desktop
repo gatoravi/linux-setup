@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Restore Claude sessions
+Comment=Reopen the Claude Code sessions that were running in tmux before the restart
+Exec=sh -c 'sleep 5; exec "$HOME/.local/bin/claude-sessions" autostart'
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

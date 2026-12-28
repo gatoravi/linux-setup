@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install components from this repo. User-level parts are symlinked, so editing the
 # repo changes the live setup; /etc files are copied (they need root).
-# Usage: ./install.sh [screenshot-dock] [keyd] [udev] [bluetooth]   (no args = list)
+# Usage: ./install.sh [screenshot-dock] [keyd] [udev] [bluetooth] [claude-sessions]   (no args = list)
 set -euo pipefail
 R=$(cd "$(dirname "$0")" && pwd)
 
@@ -37,13 +37,26 @@ bluetooth() {
   echo "bluetooth: run with  sudo ~/.local/bin/sync-bt-key-from-windows"
 }
 
-[ $# -gt 0 ] || { echo "Usage: $0 screenshot-dock|keyd|udev|bluetooth ..."; exit 0; }
+claude_sessions() {
+  mkdir -p ~/.local/bin ~/.config/systemd/user ~/.config/autostart
+  ln -sfn "$R/claude-sessions/claude-sessions" ~/.local/bin/claude-sessions
+  ln -sfn "$R/claude-sessions/claude-sessions-save.service" ~/.config/systemd/user/claude-sessions-save.service
+  ln -sfn "$R/claude-sessions/claude-sessions-save.timer" ~/.config/systemd/user/claude-sessions-save.timer
+  cp "$R/claude-sessions/claude-sessions.desktop" ~/.config/autostart/claude-sessions.desktop
+  systemctl --user daemon-reload
+  systemctl --user enable --now claude-sessions-save.timer
+  ~/.local/bin/claude-sessions save
+  echo "claude-sessions: saving every 2 min; restores at login"
+}
+
+[ $# -gt 0 ] || { echo "Usage: $0 screenshot-dock|keyd|udev|bluetooth|claude-sessions ..."; exit 0; }
 for c in "$@"; do
   case $c in
     screenshot-dock) screenshot_dock ;;
     keyd) keyd ;;
     udev) udev ;;
     bluetooth) bluetooth ;;
+    claude-sessions) claude_sessions ;;
     *) echo "unknown component: $c" >&2; exit 1 ;;
   esac
 done

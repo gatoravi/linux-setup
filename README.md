@@ -8,6 +8,7 @@ people coming from a Mac.
 | [`screenshot-dock/`](screenshot-dock) | macOS-style floating thumbnail after each screenshot, in the bottom-right corner. Drag it into any app (chat apps, browsers, terminals) or click to open. |
 | [`keyd/`](keyd) | Mac-style Cmd key with [keyd](https://github.com/rvaiya/keyd): Cmd+C/V/X copy/paste/cut everywhere, with terminal-safe overrides so Ctrl+C still stops processes. |
 | [`udev/`](udev) | Lets the logged-in user control an ASRock Polychrome RGB controller (for OpenRGB) without root. |
+| [`claude-sessions/`](claude-sessions) | Keeps [Claude Code](https://claude.com/claude-code) sessions running in tmux across reboots, and a clickable tmux popup (prefix + S) that lists them with folder, context use, prompt-cache time left, status and cost. |
 | [`bluetooth/`](bluetooth) | Dual boot: copies a Bluetooth pairing key from Windows into Linux, so one device works in both OSes without re-pairing. |
 
 ## Install
@@ -15,7 +16,7 @@ people coming from a Mac.
 ```bash
 git clone https://github.com/gatoravi/linux-setup ~/projects/linux-setup
 cd ~/projects/linux-setup
-./install.sh screenshot-dock keyd udev bluetooth   # pick the ones you want
+./install.sh screenshot-dock keyd udev bluetooth claude-sessions   # pick the ones you want
 ```
 
 User-level files are symlinked, so `git pull` updates them. Files in `/etc` (keyd, udev) are
@@ -38,6 +39,28 @@ systemctl --user restart screenshot-dock     # after editing
 journalctl --user -u screenshot-dock         # logs (add -v to ExecStart for event timing)
 screenshot-dock --test some.png              # try it by hand
 ```
+
+## claude-sessions
+
+- **Save:** a systemd user timer runs `claude-sessions save` every 2 minutes. It records each tmux
+  window running claude (session, window index and name, folder, session id) in
+  `~/.local/state/claude-sessions/snapshot.json`. It finds sessions through Claude Code's per-process
+  registry in `~/.claude/sessions/<pid>.json`, which is internal and could change. A save that finds
+  no sessions (e.g. during shutdown) leaves the snapshot alone.
+- **Restore:** at login, `~/.config/autostart/claude-sessions.desktop` opens GNOME Terminal and
+  recreates the missing windows, each running `claude --resume <id>` in its folder, then attaches.
+  `claude-sessions forget` skips the next restore.
+- **Pick:** `claude-sessions ls` prints the table; `claude-sessions pick` shows it as a tmux menu.
+  Click a row, or press its number, to jump there. Bind it in `~/.tmux.conf`:
+  ```
+  set -g mouse on
+  bind S run-shell -b "$HOME/.local/bin/claude-sessions pick '#{client_name}'"
+  ```
+  Context and cost come from a few lines added to the Claude Code status line script, which saves
+  `session_id`, `cost.total_cost_usd` and the context size to `~/.cache/claude-sessions/status/<id>.json`
+  (see the end of the `statusline.sh` example in this folder). Without it, context comes from the
+  transcript and cost shows `$?`. Cache time left assumes a 1-hour prompt-cache lifetime
+  (`CACHE_TTL` in the script).
 
 ## bluetooth
 

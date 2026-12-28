@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""claude-sessions: save the Claude Code sessions running in tmux, and bring them back after a reboot.
+
+  claude-sessions save        record every tmux window running claude (folder, window, session id)
+  claude-sessions list        show the saved snapshot and which sessions are running now
+  claude-sessions restore     recreate the missing windows, each running `claude --resume <id>`
+  claude-sessions attach      restore, then attach to the tmux session (used by the login autostart)
+  claude-sessions autostart   at login: if there is anything to restore, open a terminal running attach
+  claude-sessions forget      delete the snapshot (nothing is restored at the next login)
+  claude-sessions ls          running sessions: window, folder, context, prompt-cache time left, status, cost
+  claude-sessions pick        the same as a clickable tmux popup menu (bound to prefix + S)
+
+How it finds sessions: Claude Code writes ~/.claude/sessions/<pid>.json for each running instance
+(sessionId, cwd). A pane runs claude if one of those pids descends from the pane's shell.
+That registry is internal to Claude Code, so a future version could change it.
+
+The snapshot (~/.local/state/claude-sessions/snapshot.json) is only replaced when at least one session
+is found, so a save during shutdown or before the restore can't wipe it.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+REGISTRY = os.path.join(HOME, ".claude", "sessions")
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.join(HOME, ".local", "state")),
+                         "claude-sessions")
+SNAPSHOT = os.path.join(STATE_DIR, "snapshot.json")
+DEFAULT_SESSION = "0"
+
+
+def tmux(*args, check=True):
+    r = subprocess.run(["tmux", *args], capture_output=True, text=True)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"tmux {' '.join(args)}: {r.stderr.strip()}")
+    return r.stdout
+
+
+def tmux_running():
+    return subprocess.run(["tmux", "has-session"], capture_output=True).returncode == 0
+
+
+def parent(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            return int(fh.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def alive(pid):
+    return os.path.exists(f"/proc/{pid}")
+
+
+def running_claudes():
+    """pid -> registry entry, for live interactive claude processes."""
+    out = {}
+    if not os.path.isdir(REGISTRY):
+        return out
+    for f in os.listdir(REGISTRY):
+        if not f.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(REGISTRY, f)) as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        pid = d.get("pid")
+        if pid and alive(pid) and d.get("sessionId") and d.get("kind", "interactive") == "interactive":
+            out[pid] = d
+    return out
+
+
+def panes():
+    if not tmux_running():
+        return []
+    fmt = "\t".join(["#{session_name}", "#{window_index}", "#{window_name}", "#{pane_index}",
+                     "#{pane_pid}", "#{pane_current_path}"])
+    rows = []
+    for line in tmux("list-panes", "-a", "-F", fmt).splitlines():
+        s, wi, wn, pi, pp, cwd = line.split("\t")
+        rows.append({"session": s, "window": int(wi), "name": wn, "pane": int(pi),
+                     "pane_pid": int(pp), "path": cwd})
+    return rows
+
+
+def current():
+    """Entries for tmux panes that run claude now."""
+    claudes = running_claudes()
+    by_pane_pid = {}
+    for pid, d in claudes.items():
+        p = pid
+        for _ in range(12):  # walk up to the pane's shell
+            p = parent(p)
+            if p <= 1:
+                break
+            by_pane_pid.setdefault(p, d)
+    entries = []
+    for row in panes():
+        d = by_pane_pid.get(row["pane_pid"])
+        if not d:
+            continue
+        entries.append({"session": row["session"], "window": row["window"], "name": row["name"],
+                        "cwd": d.get("cwd") or row["path"], "sessionId": d["sessionId"],
+                        "title": d.get("name", "")})
+    entries.sort(key=lambda e: (e["session"], e["window"]))
+    return entries
+
+
+def load():
+    try:
+        with open(SNAPSHOT) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {"saved": None, "windows": []}
+
+
+def cmd_save(quiet=False):
+    entries = current()
+    if not entries:
+        if not quiet:
+            print("No claude sessions in tmux; snapshot left unchanged.")
+        return 0
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = SNAPSHOT + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump({"saved": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "windows": entries}, fh, indent=1)
+    os.replace(tmp, SNAPSHOT)
+    if not quiet:
+        print(f"Saved {len(entries)} session(s) to {SNAPSHOT}")
+    return 0
+
+
+def cmd_list():
+    snap = load()
+    live = {d["sessionId"] for d in running_claudes().values()}
+    print(f"Snapshot: {SNAPSHOT} (saved {snap['saved'] or 'never'})")
+    for e in snap["windows"]:
+        state = "running" if e["sessionId"] in live else "not running"
+        print(f"  {e['session']}:{e['window']:<3} {e['name']:<20} {state:<12} {e['cwd']}  "
+              f"{e['sessionId']}  {e.get('title', '')}")
+    return 0
+
+
+def missing():
+    live = {d["sessionId"] for d in running_claudes().values()}
+    return [e for e in load()["windows"] if e["sessionId"] not in live and os.path.isdir(e["cwd"])]
+
+
+def cmd_restore():
+    todo = missing()
+    if not todo:
+        print("Nothing to restore.")
+        return None
+    claude = shutil.which("claude") or os.path.join(HOME, ".local", "bin", "claude")
+    first_session = None
+    for e in todo:
+        sess = e["session"] or DEFAULT_SESSION
+        inner = f"{claude} --resume {e['sessionId']}; exec bash"
+        shell = ["bash", "-lc", inner]
+        if subprocess.run(["tmux", "has-session", "-t", f"={sess}"], capture_output=True).returncode != 0:
+            tmux("new-session", "-d", "-s", sess, "-n", e["name"], "-c", e["cwd"], *shell)
+            # move the first window to its old index if that differs
+            subprocess.run(["tmux", "move-window", "-s", f"={sess}:", "-t", f"={sess}:{e['window']}"],
+                           capture_output=True)
+        else:
+            target = f"={sess}:{e['window']}"
+            rows = subprocess.run(["tmux", "list-windows", "-t", f"={sess}", "-F",
+                                   "#{window_index}\t#{window_name}\t#{pane_current_path}"],
+                                  capture_output=True, text=True).stdout.splitlines()
+            if any(r.split("\t")[1:] == [e["name"], e["cwd"]] for r in rows):
+                print(f"skipped {sess}:{e['window']} {e['name']}: a window with that name and folder exists")
+                continue
+            taken = [r.split("\t")[0] for r in rows]
+            args = ["new-window", "-d", "-n", e["name"], "-c", e["cwd"]]
+            if str(e["window"]) not in taken:
+                args += ["-t", target]
+            else:
+                args += ["-t", f"={sess}:"]
+            tmux(*args, *shell)
+        first_session = first_session or sess
+        print(f"restored {sess}:{e['window']} {e['name']} ({e['cwd']}) -> claude --resume {e['sessionId']}")
+    return first_session
+
+
+def cmd_attach():
+    sess = cmd_restore() or (load()["windows"][0]["session"] if load()["windows"] else DEFAULT_SESSION)
+    if not tmux_running():
+        os.execvp("tmux", ["tmux", "new-session", "-s", sess])
+    os.execvp("tmux", ["tmux", "attach-session", "-t", f"={sess}"])
+
+
+def cmd_autostart():
+    if not missing():
+        return 0
+    me = os.path.realpath(sys.argv[0])
+    term = shutil.which("gnome-terminal")
+    if term:
+        subprocess.Popen([term, "--maximize", "--", me, "attach"], start_new_session=True)
+    else:
+        print("gnome-terminal not found; run `claude-sessions attach` in a terminal", file=sys.stderr)
+    return 0
+
+
+# --- picker ------------------------------------------------------------------
+
+CACHE_TTL = 60 * 60  # prompt-cache lifetime in s (1 h on this account; 5 min on the default tier)
+STATUS_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache")),
+                          "claude-sessions", "status")
+
+
+def human(n):
+    if n is None:
+        return "?"
+    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e3 else str(int(n))
+
+
+def last_api_call(session_id):
+    """Epoch seconds of the newest assistant reply in the session transcript, or None."""
+    import glob
+    from datetime import datetime
+    paths = glob.glob(os.path.join(HOME, ".claude", "projects", "*", f"{session_id}.jsonl"))
+    if not paths:
+        return None, None
+    path = paths[0]
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        fh.seek(max(0, size - 400_000))
+        tail = fh.read().decode("utf-8", "replace").splitlines()
+    for line in reversed(tail):
+        if '"usage"' not in line or '"timestamp"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        msg = d.get("message") or {}
+        if d.get("isSidechain") or not isinstance(msg, dict) or "usage" not in msg:
+            continue
+        u = msg["usage"]
+        ctx = u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0) + u.get("cache_read_input_tokens", 0)
+        ts = datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).timestamp()
+        return ts, ctx
+    return None, None
+
+
+def session_rows():
+    """One dict per tmux pane running claude, with display fields."""
+    reg = {d["sessionId"]: d for d in running_claudes().values()}
+    rows = []
+    now = time.time()
+    for e in current():
+        d = reg.get(e["sessionId"], {})
+        st = {}
+        try:
+            with open(os.path.join(STATUS_DIR, e["sessionId"] + ".json")) as fh:
+                st = json.load(fh)
+        except (OSError, ValueError):
+            pass
+        last, ctx_t = last_api_call(e["sessionId"])
+        ctx = st.get("ctx") or ctx_t
+        size = st.get("size")
+        if last is None:
+            cache = "cache ?"
+        else:
+            left = CACHE_TTL - (now - last)
+            cache = f"cache {int(left // 60)}m left" if left > 0 else "cache cold"
+        ctx_s = human(ctx) + (f"/{human(size)} {ctx * 100 // size}%" if ctx and size else "")
+        cost = st.get("cost")
+        rows.append({**e, "status": d.get("status", "?"), "ctx": ctx_s, "cache": cache,
+                     "cost": f"${cost:.2f}" if isinstance(cost, (int, float)) else "$?",
+                     "dir": e["cwd"].replace(HOME, "~", 1)})
+    return rows
+
+
+STATUS_MARK = {"busy": "● busy", "waiting": "◆ WAITING", "idle": "○ idle"}
+
+
+def format_rows(rows):
+    def w(k):
+        return max([len(str(r[k])) for r in rows] + [1])
+    widths = {k: w(k) for k in ("name", "dir", "ctx", "cache", "cost")}
+    out = []
+    for r in rows:
+        st = STATUS_MARK.get(r["status"], r["status"])
+        out.append(f"{r['window']}:{r['name']:<{widths['name']}}  {r['dir']:<{widths['dir']}}  "
+                   f"{r['ctx']:<{widths['ctx']}}  {r['cache']:<{widths['cache']}}  {st:<9}  "
+                   f"{r['cost']:>{widths['cost']}}  {r['title']}")
+    return out
+
+
+def cmd_ls():
+    rows = session_rows()
+    if not rows:
+        print("No claude sessions in tmux.")
+    for line in format_rows(rows):
+        print(line)
+    return 0
+
+
+def cmd_pick():
+    """tmux popup menu: click a row (or press its key) to jump to that window."""
+    rows = session_rows()
+    client = sys.argv[2] if len(sys.argv) > 2 else ""
+    if not rows:
+        tmux("display-message", *(["-c", client] if client else []), "No claude sessions in tmux", check=False)
+        return 0
+    keys = "1234567890abcdefghijklmnopqrstuvwxyz"
+    args = ["display-menu", "-T", "#[align=centre] Claude sessions ", "-x", "C", "-y", "C"]
+    if client:
+        args += ["-c", client]
+    for i, (r, line) in enumerate(zip(rows, format_rows(rows))):
+        target = f"={r['session']}:{r['window']}"
+        line = line.replace("#", "##")  # tmux format escaping
+        args += [line, keys[i] if i < len(keys) else "",
+                 f"switch-client -t '{target}' ; select-window -t '{target}'"]
+    tmux(*args, check=False)
+    return 0
+
+
+def cmd_forget():
+    if os.path.exists(SNAPSHOT):
+        os.remove(SNAPSHOT)
+    print("Snapshot deleted.")
+    return 0
+
+
+def main():
+    cmds = {"save": lambda: cmd_save(quiet="-q" in sys.argv), "list": cmd_list,
+            "restore": lambda: (cmd_restore(), 0)[1], "attach": cmd_attach,
+            "autostart": cmd_autostart, "forget": cmd_forget, "ls": cmd_ls, "pick": cmd_pick}
+    if len(sys.argv) < 2 or sys.argv[1] not in cmds:
+        print(__doc__.split("\n\n")[1])
+        return 2
+    return cmds[sys.argv[1]]() or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

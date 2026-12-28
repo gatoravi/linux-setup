@@ -1,0 +1,6 @@
+[Unit]
+Description=Save the list of Claude Code sessions running in tmux
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/claude-sessions save -q
