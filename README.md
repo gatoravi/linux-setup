@@ -66,6 +66,18 @@ screenshot-dock --test some.png              # try it by hand
 - **Sessions tab:** tmux window 0, `sessions`, runs `claude-sessions dash`: the table refreshes every
   3 s, waiting sessions in yellow, and clicking a row (or pressing its number) jumps to that window.
   The login restore creates it; `claude-sessions dash-window NAME` adds it by hand, moving other windows right.
+  The header row names the columns:
+
+  | Column | Meaning |
+  |---|---|
+  | TAB | tmux window index and name |
+  | FOLDER | the session's working directory |
+  | CONTEXT | tokens in use / context window size, and percent used |
+  | CACHE | time until the prompt cache expires (`cache cold` once it has) |
+  | STATUS | `busy`, `running` (a shell command), `WAITING` (needs you) or `idle` |
+  | COST | session cost so far, from the status line script (`$?` without it) |
+  | TITLE | the session's name in Claude Code |
+
 - **Pick:** `claude-sessions ls` prints the table; `claude-sessions pick` shows it as a tmux menu.
   Click a row, or press its number, to jump there. Bind it in `~/.tmux.conf`:
   ```
