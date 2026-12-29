@@ -316,17 +316,20 @@ def session_rows():
 STATUS_MARK = {"busy": "● busy", "shell": "● running", "waiting": "◆ WAITING", "idle": "○ idle"}
 
 
-def format_rows(rows):
-    def w(k):
-        return max([len(str(r[k])) for r in rows] + [1])
-    widths = {k: w(k) for k in ("name", "dir", "ctx", "cache", "cost")}
-    out = []
-    for r in rows:
-        st = STATUS_MARK.get(r["status"], r["status"])
-        out.append(f"{r['window']}:{r['name']:<{widths['name']}}  {r['dir']:<{widths['dir']}}  "
-                   f"{r['ctx']:<{widths['ctx']}}  {r['cache']:<{widths['cache']}}  {st:<9}  "
-                   f"{r['cost']:>{widths['cost']}}  {r['title']}")
-    return out
+HEADER = {"tab": "TAB", "dir": "FOLDER", "ctx": "CONTEXT", "cache": "CACHE", "st": "STATUS", "cost": "COST",
+          "title": "TITLE"}
+
+
+def format_rows(rows, header=False):
+    """Aligned text lines, one per row; with header=True the first line is the column headings."""
+    cells = [{**r, "tab": f"{r['window']}:{r['name']}", "st": STATUS_MARK.get(r["status"], r["status"])}
+             for r in rows]
+    if header:
+        cells.insert(0, HEADER)
+    widths = {k: max([len(str(c[k])) for c in cells] + [1]) for k in ("tab", "dir", "ctx", "cache", "st", "cost")}
+    return [f"{c['tab']:<{widths['tab']}}  {c['dir']:<{widths['dir']}}  {c['ctx']:<{widths['ctx']}}  "
+            f"{c['cache']:<{widths['cache']}}  {c['st']:<{widths['st']}}  {c['cost']:>{widths['cost']}}  {c['title']}"
+            for c in cells]
 
 
 def cmd_ls():
@@ -378,15 +381,17 @@ def cmd_dash():
         for i, c in enumerate((curses.COLOR_YELLOW, curses.COLOR_GREEN, curses.COLOR_CYAN), 1):
             curses.init_pair(i, c, -1)
         scr.timeout(3000)  # refresh every 3 s
-        rows, lines, top = [], [], 2
+        rows, lines, top = [], [], 3  # title, blank line, column headings
         while True:
             me = os.environ.get("TMUX_PANE")
             rows = [r for r in session_rows()]
-            lines = format_rows(rows)
+            head, *lines = format_rows(rows, header=True)
             scr.erase()
             h, w = scr.getmaxyx()
             scr.addnstr(0, 0, f" Claude sessions  ·  click a row or press its number  ·  r refresh  q quit"
                               f"  ·  {time.strftime('%H:%M:%S')}", w - 1, curses.A_BOLD)
+            if rows and h > top:
+                scr.addnstr(top - 1, 0, f"    {head}", w - 1, curses.A_BOLD | curses.A_UNDERLINE)
             for i, (r, line) in enumerate(zip(rows, lines)):
                 if top + i >= h - 1:
                     break
