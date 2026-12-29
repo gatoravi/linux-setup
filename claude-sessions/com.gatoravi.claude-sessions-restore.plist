@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS: at login, open iTerm running `claude-sessions attach` if there are sessions to restore. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.gatoravi.claude-sessions-restore</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/sh</string><string>-c</string><string>sleep 10; exec HOME_DIR/.local/bin/claude-sessions autostart</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>HOME_DIR/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>StandardErrorPath</key><string>HOME_DIR/Library/Logs/claude-sessions.log</string>
+</dict>
+</plist>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS: save the tmux Claude sessions every 2 minutes. install.sh replaces HOME_DIR. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.gatoravi.claude-sessions-save</string>
+  <key>ProgramArguments</key>
+  <array><string>HOME_DIR/.local/bin/claude-sessions</string><string>save</string><string>-q</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>HOME_DIR/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+  <key>StartInterval</key><integer>120</integer>
+  <key>StandardErrorPath</key><string>HOME_DIR/Library/Logs/claude-sessions.log</string>
+</dict>
+</plist>

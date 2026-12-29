@@ -21,10 +21,19 @@ is found, so a save during shutdown or before the restore can't wipe it.
 """
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
 import time
+
+MACOS = platform.system() == "Darwin"
+# launchd and GNOME autostart start us with a bare PATH: make sure tmux, claude and Homebrew are found.
+for _d in (os.path.expanduser("~/.local/bin"), "/opt/homebrew/bin", "/usr/local/bin"):
+    if os.path.isdir(_d) and _d not in os.environ.get("PATH", "").split(os.pathsep):
+        os.environ["PATH"] = os.environ.get("PATH", "/usr/bin:/bin") + os.pathsep + _d
+# Shell used for restored windows: the login shell, so its PATH (claude, Homebrew) is set up.
+LOGIN_SHELL = os.environ.get("SHELL") or ("/bin/zsh" if MACOS else "/bin/bash")
 
 HOME = os.path.expanduser("~")
 REGISTRY = os.path.join(HOME, ".claude", "sessions")
@@ -45,16 +54,27 @@ def tmux_running():
     return subprocess.run(["tmux", "has-session"], capture_output=True).returncode == 0
 
 
-def parent(pid):
-    try:
-        with open(f"/proc/{pid}/stat") as fh:
-            return int(fh.read().rsplit(")", 1)[1].split()[1])
-    except (OSError, ValueError, IndexError):
-        return 0
+def ppid_table():
+    """pid -> parent pid for every process (ps works on Linux and macOS; macOS has no /proc)."""
+    out = {}
+    r = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True)
+    for line in r.stdout.splitlines():
+        try:
+            pid, ppid = line.split()
+            out[int(pid)] = int(ppid)
+        except ValueError:
+            pass
+    return out
 
 
 def alive(pid):
-    return os.path.exists(f"/proc/{pid}")
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def running_claudes():
@@ -93,10 +113,11 @@ def current():
     """Entries for tmux panes that run claude now."""
     claudes = running_claudes()
     by_pane_pid = {}
+    ppids = ppid_table() if claudes else {}
     for pid, d in claudes.items():
         p = pid
         for _ in range(12):  # walk up to the pane's shell
-            p = parent(p)
+            p = ppids.get(p, 0)
             if p <= 1:
                 break
             by_pane_pid.setdefault(p, d)
@@ -161,8 +182,8 @@ def cmd_restore():
     first_session = None
     for e in todo:
         sess = e["session"] or DEFAULT_SESSION
-        inner = f"{claude} --resume {e['sessionId']}; exec bash"
-        shell = ["bash", "-lc", inner]
+        inner = f"{claude} --resume {e['sessionId']}; exec {LOGIN_SHELL} -l"
+        shell = [LOGIN_SHELL, "-lc", inner]
         if subprocess.run(["tmux", "has-session", "-t", f"={sess}"], capture_output=True).returncode != 0:
             tmux("new-session", "-d", "-s", sess, "-n", e["name"], "-c", e["cwd"], *shell)
             # move the first window to its old index if that differs
@@ -200,6 +221,18 @@ def cmd_autostart():
     if not missing():
         return 0
     me = os.path.realpath(sys.argv[0])
+    if MACOS:
+        # iTerm if installed, else Terminal.app. The first run asks to allow controlling the app
+        # (System Settings > Privacy & Security > Automation).
+        if os.path.isdir("/Applications/iTerm.app"):
+            script = f'tell application "iTerm" to create window with default profile command "{me} attach"'
+        else:
+            script = f'tell application "Terminal" to do script "exec {me} attach"'
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+        if r.returncode:
+            print(f"osascript failed: {r.stderr.strip()}; run `claude-sessions attach` in a terminal",
+                  file=sys.stderr)
+        return 0
     term = shutil.which("gnome-terminal")
     if term:
         subprocess.Popen([term, "--maximize", "--", me, "attach"], start_new_session=True)
@@ -394,7 +427,7 @@ def ensure_dash(sess):
     me = os.path.realpath(sys.argv[0])
     idx = "0" if "0" not in [r.split("\t")[0] for r in rows] else ""
     subprocess.run(["tmux", "new-window", "-d", "-n", DASH_NAME, "-t", f"={sess}:{idx}",
-                    "bash", "-lc", f"while true; do {me} dash; sleep 1; done"], capture_output=True)
+                    LOGIN_SHELL, "-lc", f"while true; do {me} dash; sleep 1; done"], capture_output=True)
 
 
 def cmd_forget():
