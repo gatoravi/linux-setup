@@ -56,18 +56,27 @@ screenshot-dock --test some.png              # try it by hand
   `com.gatoravi.claude-sessions-restore` (at login it uses `osascript` to open an iTerm window running
   `claude-sessions attach`; macOS asks once to allow controlling iTerm). Logs go to
   `~/Library/Logs/claude-sessions.log`. Undo: `launchctl bootout gui/$(id -u)/<label>` and delete the plist.
+  Setting up another Mac, after cloning this repo to `~/projects/linux-setup`:
+  1. `./install.sh claude-sessions` (`~/.local/bin` must be on your `PATH`).
+  2. Add the `~/.tmux.conf` lines below, then `tmux source-file ~/.tmux.conf`.
+  3. `cp claude-sessions/statusline.py ~/.claude/` (merge it if you already have one), and put this in
+     `~/.claude/settings.json`:
+     `"statusLine": {"type": "command", "command": "/usr/bin/python3 -I ~/.claude/statusline.py"}`
+  4. Start Claude inside tmux. At the first restore, allow controlling iTerm.
 - **Sessions tab:** tmux window 0, `sessions`, runs `claude-sessions dash`: the table refreshes every
   3 s, waiting sessions in yellow, and clicking a row (or pressing its number) jumps to that window.
-  The login restore creates it; `claude-sessions dash-window` adds it by hand.
+  The login restore creates it; `claude-sessions dash-window NAME` adds it by hand, moving other windows right.
 - **Pick:** `claude-sessions ls` prints the table; `claude-sessions pick` shows it as a tmux menu.
   Click a row, or press its number, to jump there. Bind it in `~/.tmux.conf`:
   ```
   set -g mouse on
   bind S run-shell -b "$HOME/.local/bin/claude-sessions pick '#{client_name}'"
+  # optional: open the dashboard as the first tab of every new tmux session
+  set-hook -g session-created "run-shell -b \"sleep 5; $HOME/.local/bin/claude-sessions dash-window '#{hook_session_name}'\""
   ```
   Context and cost come from a few lines added to the Claude Code status line script, which saves
   `session_id`, `cost.total_cost_usd` and the context size to `~/.cache/claude-sessions/status/<id>.json`
-  (see the end of the `statusline.sh` example in this folder). Without it, context comes from the
+  (see `statusline.py`, or the end of `statusline.sh.example`, in `claude-sessions/`). Without it, context comes from the
   transcript and cost shows `$?`. Cache time left assumes a 1-hour prompt-cache lifetime
   (`CACHE_TTL` in the script).
 
