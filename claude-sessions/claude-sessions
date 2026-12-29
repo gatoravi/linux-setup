@@ -396,7 +396,8 @@ def cmd_dash():
                 scr.addnstr(top + i, 0, f" {key}  {line}", w - 1, attr)
             if not rows:
                 scr.addnstr(top, 1, "No claude sessions in tmux.", w - 2)
-            scr.refresh()
+            # No scr.refresh(): Xcode 15's Python crashes in it on macOS 13 (is_pad is missing there),
+            # and getch() redraws the window anyway.
             ch = scr.getch()
             if ch in (ord("q"), 27):
                 return
