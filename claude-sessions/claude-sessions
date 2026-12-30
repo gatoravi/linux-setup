@@ -77,6 +77,17 @@ def alive(pid):
     return True
 
 
+def started_after(pid, when_ms, slack=30):
+    """True if process `pid` started after `when_ms` (epoch ms), i.e. the pid was reused, e.g. after a reboot."""
+    r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                       env={**os.environ, "LC_ALL": "C"})
+    try:
+        started = time.mktime(time.strptime(" ".join(r.stdout.split()), "%a %b %d %H:%M:%S %Y"))
+    except ValueError:
+        return False
+    return started > when_ms / 1000 + slack
+
+
 def running_claudes():
     """pid -> registry entry, for live interactive claude processes."""
     out = {}
@@ -92,6 +103,9 @@ def running_claudes():
             continue
         pid = d.get("pid")
         if pid and alive(pid) and d.get("sessionId") and d.get("kind", "interactive") == "interactive":
+            # registry files survive a reboot, and their old pids then belong to other programs
+            if isinstance(d.get("startedAt"), (int, float)) and started_after(pid, d["startedAt"]):
+                continue
             out[pid] = d
     return out
 
